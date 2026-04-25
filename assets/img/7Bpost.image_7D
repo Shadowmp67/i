@@ -1,0 +1,548 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Home, 
+  Search as SearchIcon, 
+  Bell, 
+  Mail, 
+  User, 
+  Settings as SettingsIcon, 
+  Send, 
+  Heart, 
+  MessageCircle, 
+  Repeat2, 
+  Share, 
+  MoreHorizontal,
+  Image as ImageIcon,
+  Smile, 
+  Calendar,
+  Plus,
+  X,
+  CheckCircle2,
+  Camera,
+  ChevronRight,
+  LogOut,
+  Shield,
+  Palette,
+  Info,
+  Download,
+  Smartphone,
+  Share2
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  onAuthStateChanged, 
+  signInAnonymously,
+  signInWithCustomToken
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  onSnapshot, 
+  serverTimestamp,
+  getDocs,
+  query,
+  doc,
+  setDoc,
+  getDoc,
+  updateDoc
+} from 'firebase/firestore';
+
+// --- Firebase Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config || '{}');
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'family-x-app';
+
+export default function App() {
+  // PWA Detection
+  const [isStandalone, setIsStandalone] = useState(false);
+  
+  // Navigation & View State
+  const [activeNavTab, setActiveNavTab] = useState('home');
+  const [activeFeedTab, setActiveFeedTab] = useState('for-you');
+
+  // User State
+  const [user, setUser] = useState(null);
+  const [userProfile, setUserProfile] = useState(null);
+  
+  // Content State
+  const [posts, setPosts] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [content, setContent] = useState('');
+  const [selectedImage, setSelectedImage] = useState(null);
+  
+  // UI Logic State
+  const [isPosting, setIsPosting] = useState(false);
+  const [isComposeOpen, setIsComposeOpen] = useState(false);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [signupName, setSignupName] = useState('');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+
+  const fileInputRef = useRef(null);
+  const profileImageInputRef = useRef(null);
+
+  // --- Check for Standalone Mode ---
+  useEffect(() => {
+    const checkStandalone = () => {
+      const isPWA = window.matchMedia('(display-mode: standalone)').matches || 
+                    window.navigator.standalone || 
+                    document.referrer.includes('android-app://');
+      setIsStandalone(isPWA);
+    };
+
+    checkStandalone();
+    
+    // Listen for changes (some browsers update dynamically)
+    const mediaQuery = window.matchMedia('(display-mode: standalone)');
+    mediaQuery.addEventListener('change', (e) => setIsStandalone(e.matches));
+    
+    return () => mediaQuery.removeEventListener('change', (e) => setIsStandalone(e.matches));
+  }, []);
+
+  // --- Auth Logic ---
+  useEffect(() => {
+    if (!isStandalone) return; // Don't auth if we aren't showing the app
+
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Auth error:", err);
+      }
+    };
+    initAuth();
+
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+    return () => unsubscribe();
+  }, [isStandalone]);
+
+  // --- Profile Sync ---
+  useEffect(() => {
+    if (!user || !isStandalone) return;
+    const profileRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'info');
+    const unsubscribe = onSnapshot(profileRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setUserProfile(data);
+        setSignupName(data.name || '');
+      }
+    }, (err) => console.error("Profile sync error:", err));
+    return () => unsubscribe();
+  }, [user, isStandalone]);
+
+  // --- Posts Data Sync ---
+  useEffect(() => {
+    if (!user || !isStandalone) return;
+    const postsRef = collection(db, 'artifacts', appId, 'public', 'data', 'posts');
+    
+    const seedEventPost = async () => {
+      try {
+        const snapshot = await getDocs(query(postsRef));
+        const hasEventPost = snapshot.docs.some(doc => doc.data().text?.includes("David’s Birthday Party!"));
+        if (!hasEventPost) {
+          await addDoc(postsRef, {
+            text: "David’s Birthday Party! Since David’s birthday party has got canceled on march we are having it April 26, 2026",
+            authorId: "event-bot-account",
+            authorName: "Event",
+            category: "for-you",
+            timestamp: serverTimestamp(),
+            likes: 12,
+            retweets: 4,
+            replies: 1,
+            isVerified: true
+          });
+        }
+      } catch (e) { console.error("Seed error:", e); }
+    };
+    seedEventPost();
+
+    const unsubscribe = onSnapshot(postsRef, 
+      (snapshot) => {
+        const postsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const sortedPosts = postsData.sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
+        setPosts(sortedPosts);
+      }, 
+      (error) => console.error("Firestore posts sync error:", error)
+    );
+    return () => unsubscribe();
+  }, [user, isStandalone]);
+
+  // --- Handlers ---
+  const handleSignUp = async () => {
+    if (!signupName.trim() || !user) return;
+    setIsSavingProfile(true);
+    try {
+      const profileData = {
+        name: signupName,
+        handle: signupName.toLowerCase().replace(/\s+/g, '_'),
+        avatar: userProfile?.avatar || null
+      };
+      await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'info'), profileData, { merge: true });
+      setIsAuthModalOpen(false);
+    } catch (err) { console.error("Update error:", err); } 
+    finally { setIsSavingProfile(false); }
+  };
+
+  const handleProfileImageSelect = (e) => {
+    const file = e.target.files[0];
+    if (file && user) {
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        const profileRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'info');
+        await setDoc(profileRef, { avatar: reader.result }, { merge: true });
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handlePost = async () => {
+    if ((!content.trim() && !selectedImage) || !user || isPosting) return;
+    if (!userProfile) { setIsAuthModalOpen(true); return; }
+
+    setIsPosting(true);
+    try {
+      const postsRef = collection(db, 'artifacts', appId, 'public', 'data', 'posts');
+      await addDoc(postsRef, {
+        text: content,
+        image: selectedImage || null,
+        authorId: user.uid,
+        authorName: userProfile.name, 
+        authorAvatar: userProfile.avatar || null,
+        category: activeFeedTab,
+        timestamp: serverTimestamp(),
+        likes: 0,
+        retweets: 0,
+        replies: 0
+      });
+      setContent('');
+      setSelectedImage(null);
+      setIsComposeOpen(false);
+      setActiveNavTab('home');
+    } catch (err) { console.error("Post error:", err); } 
+    finally { setIsPosting(false); }
+  };
+
+  // --- Sub-Components ---
+  const Avatar = ({ src, name, size = "md", className = "" }) => {
+    const sizes = {
+      sm: "w-8 h-8 text-[10px]",
+      md: "w-10 h-10 text-xs",
+      lg: "w-20 h-20 text-2xl"
+    };
+    return (
+      <div className={`${sizes[size]} rounded-full flex-shrink-0 flex items-center justify-center font-bold overflow-hidden bg-zinc-800 border border-zinc-700 ${className}`}>
+        {src ? <img src={src} alt={name} className="w-full h-full object-cover" /> : <span className="text-zinc-400">{name ? name[0].toUpperCase() : <User size={size === 'lg' ? 40 : 18} />}</span>}
+      </div>
+    );
+  };
+
+  const PostCard = ({ post }) => (
+    <article className="p-4 active:bg-zinc-900 transition-colors flex space-x-3 border-b border-zinc-800 last:border-0">
+      <Avatar src={post.authorAvatar} name={post.authorName} className={post.authorName === 'Event' ? "bg-sky-500 border-none" : "bg-gradient-to-tr from-zinc-700 to-zinc-500 border-none text-white"} />
+      <div className="flex-1 min-w-0 text-left">
+        <div className="flex items-center space-x-1">
+          <span className="font-bold truncate max-w-[150px] flex items-center gap-1">{post.authorName} {post.isVerified && <CheckCircle2 size={14} className="text-sky-500 fill-sky-500" />}</span>
+          <span className="text-zinc-500 truncate text-sm">@{post.authorName?.toLowerCase().replace(/\s+/g, '')}</span>
+          <span className="text-zinc-500">·</span>
+          <span className="text-zinc-500 text-sm">{post.timestamp ? 'now' : 'sending...'}</span>
+        </div>
+        <div className="mt-1 text-[15px] leading-relaxed text-zinc-100 break-words font-medium">{post.text}</div>
+        {post.image && <div className="mt-3 rounded-2xl overflow-hidden border border-zinc-800"><img src={post.image} alt="Post content" className="w-full h-auto object-cover max-h-96" /></div>}
+        <div className="mt-3 flex items-center justify-between text-zinc-500 pr-8">
+          <div className="flex items-center space-x-1.5 hover:text-sky-500"><MessageCircle size={16} /><span className="text-xs">0</span></div>
+          <div className="flex items-center space-x-1.5 hover:text-green-500"><Repeat2 size={16} /><span className="text-xs">0</span></div>
+          <div className="flex items-center space-x-1.5 hover:text-rose-500"><Heart size={16} /><span className="text-xs">{post.likes || 0}</span></div>
+          <Share size={16} className="hover:text-sky-500" />
+        </div>
+      </div>
+    </article>
+  );
+
+  // --- Views ---
+  const renderHome = () => {
+    const filtered = posts.filter(post => activeFeedTab === 'family' ? post.category === 'family' : post.category === 'for-you' || post.authorName === 'Event');
+    return (
+      <div className="flex flex-col flex-1">
+        <div className="flex border-b border-zinc-800 bg-black sticky top-14 z-20">
+          {['for-you', 'family'].map((tab) => (
+            <button key={tab} onClick={() => setActiveFeedTab(tab)} className={`flex-1 py-4 hover:bg-zinc-900 transition-colors font-bold relative capitalize ${activeFeedTab === tab ? 'text-white' : 'text-zinc-500'}`}>
+              {tab.replace('-', ' ')}
+              {activeFeedTab === tab && <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-14 h-1 bg-sky-500 rounded-full"></div>}
+            </button>
+          ))}
+        </div>
+        <div className="flex-1 overflow-y-auto">
+          {filtered.length === 0 ? (
+            <div className="p-12 text-center text-zinc-500">There are no posts here yet.</div>
+          ) : filtered.map(post => <PostCard key={post.id} post={post} />)}
+        </div>
+      </div>
+    );
+  };
+
+  const renderSearch = () => {
+    const searchResults = searchQuery.trim() === '' ? [] : posts.filter(p => p.text.toLowerCase().includes(searchQuery.toLowerCase()) || p.authorName.toLowerCase().includes(searchQuery.toLowerCase()));
+    return (
+      <div className="flex flex-col flex-1 p-4">
+        <div className="relative mb-6">
+          <SearchIcon size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500" />
+          <input 
+            type="text" 
+            placeholder="Search FamX" 
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full bg-zinc-900 border border-zinc-800 rounded-full py-3 pl-12 pr-4 outline-none focus:border-sky-500 transition-colors"
+          />
+        </div>
+        <div className="flex-1 overflow-y-auto divide-y divide-zinc-800">
+          {searchQuery.trim() === '' ? (
+            <div className="space-y-4">
+              <h3 className="text-xl font-bold px-2">Trends for you</h3>
+              {['#FamilyReunion2026', 'David Birthday', '#FamXUpdate', 'Weekend Plans'].map(trend => (
+                <div key={trend} className="p-2 hover:bg-zinc-900 rounded-xl cursor-pointer">
+                  <div className="text-zinc-500 text-xs">Trending in Family</div>
+                  <div className="font-bold">{trend}</div>
+                  <div className="text-zinc-500 text-xs">2.4k posts</div>
+                </div>
+              ))}
+            </div>
+          ) : searchResults.length > 0 ? (
+            searchResults.map(post => <PostCard key={post.id} post={post} />)
+          ) : (
+            <div className="text-center py-20 text-zinc-500 italic">No results found for "{searchQuery}"</div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderNotifications = () => {
+    const mockNotifs = [
+      { id: 1, type: 'like', user: 'Mom', content: 'liked your post', time: '2h' },
+      { id: 2, type: 'post', user: 'Dad', content: 'posted a new photo in Family', time: '5h' },
+      { id: 3, type: 'mention', user: 'David', content: 'mentioned you in a post', time: '1d' }
+    ];
+    return (
+      <div className="flex flex-col flex-1 divide-y divide-zinc-800">
+        <div className="p-4 flex space-x-8 font-bold border-b border-zinc-800">
+          <span className="text-white border-b-4 border-sky-500 pb-2">All</span>
+          <span className="text-zinc-500">Verified</span>
+          <span className="text-zinc-500">Mentions</span>
+        </div>
+        {mockNotifs.map(n => (
+          <div key={n.id} className="p-4 flex space-x-4 hover:bg-zinc-900 transition-colors">
+            {n.type === 'like' ? <Heart size={24} className="text-rose-500 fill-rose-500" /> : <User size={24} className="text-sky-500" />}
+            <div>
+              <div className="flex items-center space-x-2">
+                <Avatar size="sm" name={n.user} />
+                <span className="font-bold">{n.user}</span>
+                <span className="text-zinc-500">{n.content}</span>
+              </div>
+              <div className="text-zinc-500 text-sm mt-1">{n.time} ago</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const renderSettings = () => (
+    <div className="flex flex-col flex-1 divide-y divide-zinc-800 overflow-y-auto">
+      <div className="p-6">
+        <h2 className="text-xl font-bold mb-4">Settings</h2>
+        <div className="space-y-1">
+          {[
+            { icon: <User size={20}/>, label: 'Your Account', sub: 'See information about your account' },
+            { icon: <Shield size={20}/>, label: 'Security & Access', sub: 'Manage account security' },
+            { icon: <Palette size={20}/>, label: 'Display', sub: 'Manage color theme and fonts' },
+            { icon: <Info size={20}/>, label: 'About FamX', sub: 'Version 1.0.5' }
+          ].map(item => (
+            <div key={item.label} className="flex items-center justify-between p-4 hover:bg-zinc-900 rounded-2xl cursor-pointer">
+              <div className="flex items-center space-x-4">
+                <div className="text-zinc-400">{item.icon}</div>
+                <div>
+                  <div className="font-bold">{item.label}</div>
+                  <div className="text-zinc-500 text-xs">{item.sub}</div>
+                </div>
+              </div>
+              <ChevronRight size={18} className="text-zinc-600" />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="p-6">
+        <button 
+          onClick={() => { auth.signOut(); setUserProfile(null); }}
+          className="w-full flex items-center justify-center space-x-2 p-4 bg-zinc-900 text-rose-500 font-bold rounded-2xl hover:bg-rose-500/10 transition-colors"
+        >
+          <LogOut size={20} />
+          <span>Log Out</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  // --- Install Screen (PWA Gate) ---
+  if (!isStandalone) {
+    return (
+      <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-6 text-center overflow-hidden">
+        <div className="max-w-sm w-full space-y-8 animate-in fade-in zoom-in duration-500">
+          {/* App Icon */}
+          <div className="w-24 h-24 bg-gradient-to-br from-sky-500 to-indigo-600 rounded-[22px] mx-auto flex items-center justify-center shadow-2xl shadow-sky-500/20">
+            <svg viewBox="0 0 24 24" className="h-14 w-14 fill-white"><g><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"></path></g></svg>
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="text-4xl font-black tracking-tight">FamX</h1>
+            <p className="text-zinc-400 text-lg">Connect with your family.</p>
+          </div>
+
+          <div className="bg-zinc-900/50 border border-zinc-800 rounded-3xl p-6 space-y-6 text-left">
+            <div className="flex items-start space-x-4">
+              <div className="bg-sky-500/10 p-3 rounded-2xl text-sky-500">
+                <Download size={24} />
+              </div>
+              <div>
+                <h3 className="font-bold text-lg">Install the App</h3>
+                <p className="text-zinc-500 text-sm">Install FamX on your home screen for the best experience.</p>
+              </div>
+            </div>
+
+            <div className="space-y-4 pt-2 border-t border-zinc-800">
+              <div className="flex items-center space-x-3 text-sm">
+                <div className="w-6 h-6 flex items-center justify-center rounded-full bg-zinc-800 font-bold">1</div>
+                <span>Tap the <Share2 size={16} className="inline mx-1 text-sky-500" /> button in your browser</span>
+              </div>
+              <div className="flex items-center space-x-3 text-sm">
+                <div className="w-6 h-6 flex items-center justify-center rounded-full bg-zinc-800 font-bold">2</div>
+                <span>Select <span className="font-bold">"Add to Home Screen"</span></span>
+              </div>
+              <div className="flex items-center space-x-3 text-sm">
+                <div className="w-6 h-6 flex items-center justify-center rounded-full bg-zinc-800 font-bold">3</div>
+                <span>Launch <span className="font-bold">FamX</span> from your home screen</span>
+              </div>
+            </div>
+          </div>
+
+          <p className="text-zinc-600 text-xs uppercase tracking-widest font-bold">Official Family Network</p>
+        </div>
+      </div>
+    );
+  }
+
+  // --- Actual App Render ---
+  return (
+    <div className="min-h-screen bg-black text-white font-sans flex flex-col items-center select-none overflow-x-hidden">
+      <div className="w-full max-w-[600px] flex flex-col min-h-screen pb-16 sm:pb-0 sm:border-x border-zinc-800 relative">
+        
+        {/* Header */}
+        <header className="sticky top-0 bg-black/80 backdrop-blur-md z-30 border-b border-zinc-800 flex items-center justify-between px-4 h-14">
+          <button onClick={() => setIsAuthModalOpen(true)} className="hover:opacity-80 transition-opacity">
+            <Avatar src={userProfile?.avatar} name={userProfile?.name} size="sm" />
+          </button>
+          <div className="absolute left-1/2 -translate-x-1/2">
+             <svg viewBox="0 0 24 24" className="h-6 w-6 fill-white"><g><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"></path></g></svg>
+          </div>
+          <button onClick={() => setActiveNavTab('settings')} className={`transition-transform hover:rotate-45 ${activeNavTab === 'settings' ? 'text-sky-500' : 'text-white'}`}>
+            <SettingsIcon size={20} />
+          </button>
+        </header>
+
+        {/* Dynamic Body */}
+        <main className="flex-1 flex flex-col">
+          {activeNavTab === 'home' && renderHome()}
+          {activeNavTab === 'search' && renderSearch()}
+          {activeNavTab === 'notifs' && renderNotifications()}
+          {activeNavTab === 'settings' && renderSettings()}
+          {activeNavTab === 'mail' && <div className="flex-1 flex items-center justify-center p-10 text-center text-zinc-500 italic">Messages feature coming soon...</div>}
+        </main>
+
+        {/* Navigation */}
+        <nav className="fixed bottom-0 left-0 right-0 bg-black border-t border-zinc-800 flex justify-around items-center h-16 z-50 px-2 max-w-[600px] mx-auto">
+          {[
+            { id: 'home', icon: <Home size={26} /> },
+            { id: 'search', icon: <SearchIcon size={26} /> },
+            { id: 'notifs', icon: <Bell size={26} /> },
+            { id: 'mail', icon: <Mail size={26} /> }
+          ].map((tab) => (
+            <button key={tab.id} onClick={() => setActiveNavTab(tab.id)} className={`p-3 transition-colors ${activeNavTab === tab.id ? "text-white scale-110" : "text-zinc-500 hover:text-zinc-300"}`}>
+              {React.cloneElement(tab.icon, { 
+                fill: activeNavTab === tab.id && tab.id === 'home' ? "white" : "none",
+                strokeWidth: activeNavTab === tab.id ? 3 : 2
+              })}
+            </button>
+          ))}
+        </nav>
+
+        {/* FAB */}
+        {activeNavTab === 'home' && (
+          <button onClick={() => setIsComposeOpen(true)} className="fixed bottom-20 right-4 w-14 h-14 bg-sky-500 rounded-full flex items-center justify-center shadow-lg shadow-sky-500/30 active:scale-95 transition-transform z-40">
+            <Plus size={28} strokeWidth={2.5} />
+          </button>
+        )}
+
+        {/* Modals */}
+        {isAuthModalOpen && (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[200] flex items-center justify-center p-6">
+            <div className="bg-black border border-zinc-800 w-full max-w-sm rounded-3xl p-8 shadow-2xl animate-in zoom-in-95 duration-200">
+              <div className="flex justify-between items-center mb-8">
+                <h2 className="text-2xl font-bold">{userProfile ? 'Edit Profile' : 'Create Account'}</h2>
+                <button onClick={() => setIsAuthModalOpen(false)} className="text-zinc-500 hover:text-white p-1"><X size={24} /></button>
+              </div>
+              <div className="flex flex-col items-center mb-8 relative">
+                <div className="relative group">
+                  <Avatar src={userProfile?.avatar} name={userProfile?.name} size="lg" className="ring-4 ring-zinc-900" />
+                  <button onClick={() => profileImageInputRef.current?.click()} className="absolute inset-0 flex items-center justify-center bg-black/40 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"><Camera size={24} /></button>
+                  <button onClick={() => profileImageInputRef.current?.click()} className="absolute bottom-0 right-0 bg-sky-500 p-2 rounded-full border-4 border-black"><Camera size={16} /></button>
+                </div>
+                <input type="file" ref={profileImageInputRef} className="hidden" accept="image/*" onChange={handleProfileImageSelect} />
+              </div>
+              <div className="space-y-6">
+                <input type="text" placeholder="Display Name" className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-4 outline-none focus:border-sky-500 transition-colors" value={signupName} onChange={(e) => setSignupName(e.target.value)} />
+                <button onClick={handleSignUp} disabled={!signupName.trim() || isSavingProfile} className="w-full py-4 bg-white text-black font-bold rounded-full hover:bg-zinc-200 transition-all shadow-lg">
+                  {isSavingProfile ? 'Saving...' : (userProfile ? 'Save Changes' : 'Sign Up')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isComposeOpen && (
+          <div className="fixed inset-0 bg-black z-[100] flex flex-col p-4 animate-in slide-in-from-bottom duration-200">
+            <div className="flex items-center justify-between mb-6">
+              <button onClick={() => { setIsComposeOpen(false); setSelectedImage(null); }} className="p-1"><X size={24} /></button>
+              <button onClick={handlePost} disabled={(!content.trim() && !selectedImage) || isPosting} className={`px-5 py-1.5 rounded-full font-bold transition-all ${(content.trim() || selectedImage) && !isPosting ? 'bg-sky-500' : 'bg-sky-800 text-zinc-400'}`}>Post</button>
+            </div>
+            <div className="flex space-x-3 overflow-y-auto flex-1">
+              <Avatar src={userProfile?.avatar} name={userProfile?.name} />
+              <div className="flex-1 flex flex-col">
+                <textarea autoFocus value={content} onChange={(e) => setContent(e.target.value)} placeholder="What's happening?" className="w-full bg-transparent text-xl outline-none resize-none placeholder-zinc-600 pt-1 text-white" />
+                {selectedImage && (
+                  <div className="mt-4 relative inline-block">
+                    <img src={selectedImage} alt="Preview" className="rounded-2xl max-h-64 object-cover border border-zinc-800" />
+                    <button onClick={() => setSelectedImage(null)} className="absolute top-2 left-2 bg-black/60 p-1.5 rounded-full"><X size={16} /></button>
+                  </div>
+                )}
+              </div>
+            </div>
+            <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={(e) => { const f = e.target.files[0]; if(f){ const r=new FileReader(); r.onloadend=()=>setSelectedImage(r.result); r.readAsDataURL(f); } }} />
+            <div className="mt-auto border-t border-zinc-800 pt-4 flex space-x-6 text-sky-500">
+              <button onClick={() => fileInputRef.current?.click()} className="p-2 hover:bg-sky-500/10 rounded-full transition-colors"><ImageIcon size={22} /></button>
+              <button className="p-2 hover:bg-sky-500/10 rounded-full transition-colors"><Smile size={22} /></button>
+              <button className="p-2 hover:bg-sky-500/10 rounded-full transition-colors"><Calendar size={22} /></button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
